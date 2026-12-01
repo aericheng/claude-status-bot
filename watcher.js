@@ -57,7 +57,8 @@ const OUTAGE_SOURCES = [
 const DEADMAN_FILES = [
   { key: 'e3', name: 'E3 日報', file: 'C:/Users/user/Desktop/dev/e3-course-watch/data/last-success' },
   { key: 'gmail', name: 'Gmail 日報', file: 'C:/Users/user/Desktop/dev/gmail-watch/data/last-success' },
-  { key: 'lofi', name: 'Lofi 日報', file: 'C:/Users/user/Desktop/dev/youtube generator/data/last-success' },
+  // lofi（Lofi 日報）已於 2026-12-01 移除：使用者停掉 lofi 產線，檔案搬到 dev/lofi-shorts-archive。
+  // 恢復時加回 { key: 'lofi', name: 'Lofi 日報', file: '<新位置>/data/last-success' }。
   // 2026-10-29 起的「每日固定時刻」型（有 dailyAt）：最近一次「dailyAt＋graceMin 已過」的那一輪，檔案時間必須晚於 dailyAt 前 5 分鐘，
   // 否則告警（每一輪只告警一次）。file 可含 {date}（該輪的本機日期 YYYY-MM-DD），也可傳陣列（依序全部讀）。
   //   mtimeOnly：用檔案 mtime 當「有跑過」的證據；marker：改讀檔案內容，找符合的最新一行（行內第一個 ISO 時間戳）
