@@ -591,6 +591,19 @@ function buildDashboard(status, usage, meta = {}) {
 // 頻道因此只剩「進行中的事故」＋儀表板，解決的事故不留痕（細節看官網）。
 const LINK_FOOTER = '\n-# [status.claude.com](<https://status.claude.com>)';
 
+// 兩個重置時間差在 10 分鐘內＝同一個用量視窗。log 實測（2026-07-30～12-07）抖動都是 1 分鐘；
+// 真的換視窗最少移 30 分鐘（10/22 管理端重置）。已知盲點：重置時間只移 ≤10 分鐘的重置會被併掉。
+// 任一邊解析不出時間（例如 null）就退回字串比對。
+const USAGE_WINDOW_TOLERANCE_MS = 10 * 60e3;
+function sameUsageWindow(a, b) {
+  // 存檔的值是截到秒、不帶時區的 ISO 字串；補 Z 讓兩邊都以 UTC 解析
+  const parse = (s) => Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : s + 'Z');
+  const ta = parse(String(a));
+  const tb = parse(String(b));
+  if (Number.isNaN(ta) || Number.isNaN(tb)) return String(a) === String(b);
+  return Math.abs(ta - tb) <= USAGE_WINDOW_TOLERANCE_MS;
+}
+
 function collectAlerts(status, usage, state, config) {
   const alerts = [];
   const toDelete = [];
@@ -649,11 +662,16 @@ function collectAlerts(status, usage, state, config) {
       .map((l) => [`${l.scope.model.display_name} 週限制`, `scoped_${l.scope.model.display_name}`, l.percent, l.resets_at]),
   ];
   for (const [label, key, pct, resetsAtRaw] of metrics) {
-    // API 的 resets_at 小數秒每次呼叫都不同，截到秒級再比對（否則每 tick 誤判新視窗→重複警報）
+    // API 的 resets_at 每次呼叫會抖動（小數秒不同，還會跨分鐘：15:29:59 ↔ 15:30:00），
+    // 所以同一視窗用容許誤差判定，不比字串（2026-12-02 同一個 100% 一天重發 33 次）
     const resetsAt = String(resetsAtRaw).slice(0, 19);
     const m = state.usage[key] || { alerted: 0, resetsAt: null };
-    if (m.resetsAt && m.resetsAt !== resetsAt) m.alerted = 0; // 新視窗
-    m.resetsAt = resetsAt;
+    if (m.resetsAt && !sameUsageWindow(m.resetsAt, resetsAt)) {
+      m.alerted = 0; // 新視窗
+      m.resetsAt = resetsAt;
+    } else if (!m.resetsAt) {
+      m.resetsAt = resetsAt;
+    } // 同一視窗：保留第一次看到的重置時間當基準，抖動不會累積漂移
     const crossed = thresholds.filter((t) => pct >= t && m.alerted < t);
     if (crossed.length) {
       m.alerted = Math.max(...crossed); // 一個 tick 跨多個閾值只發一則
@@ -1042,6 +1060,7 @@ module.exports = {
   bumpNeeded,
   repostDashboard,
   collectAlerts,
+  sameUsageWindow,
   fetchUsage,
   readUsageCache,
   checkDeadman,
