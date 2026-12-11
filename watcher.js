@@ -391,12 +391,18 @@ async function fetchStatus() {
   return { summary, incidents: incidents.incidents || [] };
 }
 
+// 用量回應體的最低要求：有週用量。five_hour 可以是 null（2026-12-10 起 API 對這個帳號不再回 5 小時視窗，
+// 當時每輪 tick 都因為讀 null.utilization 而中止，儀表板與事故通知全停），所以 5 小時一律當選用欄位
+function isUsageBody(data) {
+  return !!(data && data.seven_day && typeof data.seven_day.utilization === 'number');
+}
+
 // 讀 statusline 共用快取；回 { data, at }（at＝檔案 mtime，ms），檔案不存在／半截／非用量回應體時回 null
-function readUsageCache() {
+function readUsageCache(cachePath = USAGE_CACHE_PATH) {
   try {
-    const st = fs.statSync(USAGE_CACHE_PATH);
-    const data = JSON.parse(fs.readFileSync(USAGE_CACHE_PATH, 'utf8'));
-    if (!data || !data.five_hour || !data.seven_day) return null;
+    const st = fs.statSync(cachePath);
+    const data = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    if (!isUsageBody(data)) return null;
     return { data, at: st.mtimeMs };
   } catch (_) {
     return null;
@@ -442,6 +448,7 @@ async function fetchUsage() {
   if (res.status === 401) return degraded('token 失效（HTTP 401）');
   if (!res.ok) throw new Error(`usage API HTTP ${res.status}`);
   const data = await res.json();
+  if (!isUsageBody(data)) return degraded('用量回應缺少週用量'); // 形狀不對就不顯示、也不寫進共用快取
   if (!DRY) {
     try {
       writeUsageCache(data); // 讓 statusline 也吃到這份，省下它的下一次呼叫
@@ -560,7 +567,10 @@ function buildDashboard(status, usage, meta = {}) {
   const lines = [
     ...(shown
       ? [
-          `${colorBar(shown.five_hour.utilization)} 5h **${shown.five_hour.utilization}%**（${hhmm(shown.five_hour.resets_at)} 重置）`,
+          // 沒有 5 小時視窗就不顯示那一行（不印 0% 或「無」，免得看起來像還有額度資訊）；視窗回來會自動再出現
+          ...(shown.five_hour
+            ? [`${colorBar(shown.five_hour.utilization)} 5h **${shown.five_hour.utilization}%**（${hhmm(shown.five_hour.resets_at)} 重置）`]
+            : []),
           `${colorBar(shown.seven_day.utilization)} 週 **${shown.seven_day.utilization}%**`,
           ...scoped.map((l) => `${colorBar(l.percent)} ${l.scope.model.display_name} **${l.percent}%**`),
           ...(usage ? [] : [`⚠️ ${meta.note || '暫時無法更新'}，以上為 ${hhmm(meta.stale.at)} 的資料`]),
@@ -655,7 +665,8 @@ function collectAlerts(status, usage, state, config) {
   const thresholds = config.usageThresholds || [80, 85, 90, 95, 100];
   state.usage = state.usage || {};
   const metrics = !usage ? [] : [
-    ['5 小時限制', 'five_hour', usage.five_hour.utilization, usage.five_hour.resets_at],
+    // 沒有 5 小時視窗的輪次跳過這一項，state.usage.five_hour 的水位不動；視窗回來時 resets_at 不同，會被判成新視窗歸零
+    ...(usage.five_hour ? [['5 小時限制', 'five_hour', usage.five_hour.utilization, usage.five_hour.resets_at]] : []),
     ['一週限制', 'seven_day', usage.seven_day.utilization, usage.seven_day.resets_at],
     ...(usage.limits || [])
       .filter((l) => l.kind === 'weekly_scoped' && l.scope && l.scope.model)
@@ -951,7 +962,7 @@ async function tick(config) {
   if (!DRY) saveState(state); // dry-run 不得留下副作用（否則會吃掉真警報的水位）
   log(
     usage
-      ? `tick ok（5h ${usage.five_hour.utilization}% / 週 ${usage.seven_day.utilization}%，來源 ${u.source}，警報 ${alerts.length} 則）`
+      ? `tick ok（5h ${usage.five_hour ? usage.five_hour.utilization + '%' : 'na'} / 週 ${usage.seven_day.utilization}%，來源 ${u.source}，警報 ${alerts.length} 則）`
       : `tick ok（用量降級中，警報 ${alerts.length} 則）`
   );
 }
